@@ -18,6 +18,7 @@ const DEFAULT_CONFIG = {
 const DEFAULT_CREDENTIALS = {
     apiKey: '',
     groqApiKey: '',
+    deepseekApiKey: '',
 };
 
 const DEFAULT_PREFERENCES = {
@@ -37,8 +38,10 @@ const DEFAULT_PREFERENCES = {
     whisperModel: 'tiny.en',
     gigaamModel: 'v3_e2e_rnnt',
     gigaamPythonPath: process.platform === 'win32' ? 'python' : 'python3',
+    gigaamResponseProvider: 'deepseek',
     codexCliPath: process.platform === 'win32' ? 'codex.exe' : 'codex',
     codexModel: 'gpt-5.6-sol',
+    deepseekModel: 'deepseek-flash',
     codexWorkingDirectory: '',
 };
 

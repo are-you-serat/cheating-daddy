@@ -171,17 +171,22 @@ async function initializeLocal(profile = 'interview') {
 
 async function initializeGigaamCodex(profile = 'interview') {
     const prefs = await storage.getPreferences();
+    const credentials = await storage.getCredentials();
     const config = {
+        provider: prefs.gigaamResponseProvider || 'deepseek',
         pythonPath: prefs.gigaamPythonPath || (process.platform === 'win32' ? 'python' : 'python3'),
         gigaamModel: prefs.gigaamModel || 'v3_e2e_rnnt',
         codexPath: prefs.codexCliPath || (process.platform === 'win32' ? 'codex.exe' : 'codex'),
         codexModel: prefs.codexModel || 'gpt-5.6-sol',
+        deepseekApiKey: credentials.deepseekApiKey || '',
+        deepseekModel: prefs.deepseekModel || 'deepseek-flash',
         workingDirectory: prefs.codexWorkingDirectory || '',
     };
 
     const success = await ipcRenderer.invoke('initialize-gigaam-codex', config, profile, prefs.customPrompt || '');
     if (success) {
-        cheatingDaddy.setStatus('GigaAM + Codex Live');
+        const providerName = config.provider === 'deepseek' ? 'DeepSeek' : 'Codex';
+        cheatingDaddy.setStatus(`GigaAM + ${providerName} Live`);
         return true;
     }
 

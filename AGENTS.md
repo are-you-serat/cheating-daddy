@@ -53,9 +53,32 @@ Follow these guidelines when working on UI code:
 
 ## Tests
 
-No automated tests yet. When a suite is added, run `npm test` before each
-commit. Until then, at minimum ensure `npm install` and `npm start` work after
-merging upstream changes.
+The Node test suite lives under `test/`. Run `npm test` before each commit. For
+changes affecting Electron packaging, also run `npm run package`.
+
+## GigaAM and AI providers
+
+- **Shared transcription** – the `GigaAM + AI` mode always transcribes locally
+  with GigaAM v3 before sending text to an answer provider.
+- **Default provider** – the official DeepSeek API with DeepSeek V4.1 Flash
+  (`deepseek-flash`). Codex CLI remains available as an alternative.
+- **Provider implementation** – keep provider routing, GigaAM worker lifecycle,
+  VAD, `lab.md` retrieval and streaming response handling in
+  `src/utils/gigaam-codex.js` unless a deliberate module split is performed.
+- **Streaming** – DeepSeek uses SSE from the official
+  `https://api.deepseek.com/chat/completions` endpoint; Codex uses a persistent
+  `codex app-server`. Both must emit `new-response` followed by cumulative
+  `update-response` events.
+- **Privacy** – raw audio stays local. Only GigaAM transcripts and manually
+  submitted screenshots may be sent to the selected provider. Never log API
+  keys or include them in transport logs.
+- **Context** – optional reference material must be named `lab.md` and reside in
+  the configured working directory. Keep it read-only and retrieve only relevant
+  sections for each request.
+- **GigaAM installation** – do not install the package editable from `/tmp`.
+  Use a persistent checkout such as
+  `~/.local/share/cheating-daddy/GigaAM`, otherwise the import breaks after the
+  temporary directory is removed.
 
 ## Merging upstream PRs
 
@@ -72,9 +95,8 @@ We plan to extend this project with ideas from the
 [`transcriber`](https://github.com/Gatecrashah/transcriber) project which also
 uses Electron. Key goals are:
 
-- **Local Transcription** – integrate `whisper.cpp` to allow offline speech-to-
-  text. Investigate the architecture used in `transcriber/src/main` for model
-  validation and GPU acceleration.
+- **Local Transcription** – continue improving the existing GigaAM v3 pipeline,
+  including model validation and GPU acceleration.
 - **Dual Audio Capture** – capture microphone and system audio simultaneously.
   `transcriber` shows one approach using a native helper for macOS and
   Electron's `getDisplayMedia` for other platforms.
@@ -89,7 +111,7 @@ uses Electron. Key goals are:
 
 ### TODO
 
-1. Research and prototype local transcription using `whisper.cpp`.
+1. Harden the existing GigaAM transcription pipeline and recovery behavior.
 2. Add dual‑stream audio capture logic for cross‑platform support.
 3. Investigate speaker diarization options and integrate when feasible.
 4. Plan a migration path toward a proper testing setup (Jest or similar).
@@ -104,7 +126,7 @@ functional.
 When implementing transcription features borrow the following rules from
 `transcriber`:
 
-- **16 kHz compatibility** – resample all audio before sending to whisper.cpp.
+- **16 kHz compatibility** – resample all audio before sending it to GigaAM.
 - **Dual‑stream architecture** – capture microphone and system audio on separate
   channels.
 - **Speaker diarization** – integrate tinydiarize (`--tinydiarize` flag) for mono

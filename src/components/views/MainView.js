@@ -709,11 +709,14 @@ export class MainView extends LitElement {
         _useCustomLocalLlmModel: { state: true },
         _whisperModel: { state: true },
         _showLocalHelp: { state: true },
-        // GigaAM + Codex CLI state
+        // GigaAM + AI provider state
         _gigaamModel: { state: true },
         _gigaamPythonPath: { state: true },
+        _gigaamResponseProvider: { state: true },
         _codexCliPath: { state: true },
         _codexModel: { state: true },
+        _deepseekApiKey: { state: true },
+        _deepseekModel: { state: true },
         _codexWorkingDirectory: { state: true },
         _codexError: { state: true },
     };
@@ -746,8 +749,11 @@ export class MainView extends LitElement {
         this._whisperModel = 'tiny.en';
         this._gigaamModel = 'v3_e2e_rnnt';
         this._gigaamPythonPath = navigator.platform.toUpperCase().indexOf('WIN') >= 0 ? 'python' : 'python3';
+        this._gigaamResponseProvider = 'deepseek';
         this._codexCliPath = navigator.platform.toUpperCase().indexOf('WIN') >= 0 ? 'codex.exe' : 'codex';
         this._codexModel = 'gpt-5.6-sol';
+        this._deepseekApiKey = '';
+        this._deepseekModel = 'deepseek-flash';
         this._codexWorkingDirectory = '';
         this._codexError = false;
 
@@ -791,8 +797,11 @@ export class MainView extends LitElement {
             this._whisperModel = prefs.whisperModel || 'tiny.en';
             this._gigaamModel = prefs.gigaamModel || 'v3_e2e_rnnt';
             this._gigaamPythonPath = prefs.gigaamPythonPath || (navigator.platform.toUpperCase().indexOf('WIN') >= 0 ? 'python' : 'python3');
+            this._gigaamResponseProvider = prefs.gigaamResponseProvider || 'deepseek';
             this._codexCliPath = prefs.codexCliPath || (navigator.platform.toUpperCase().indexOf('WIN') >= 0 ? 'codex.exe' : 'codex');
             this._codexModel = prefs.codexModel || 'gpt-5.6-sol';
+            this._deepseekApiKey = creds.deepseekApiKey || '';
+            this._deepseekModel = prefs.deepseekModel || 'deepseek-flash';
             this._codexWorkingDirectory = prefs.codexWorkingDirectory || '';
 
             this.requestUpdate();
@@ -1033,6 +1042,13 @@ export class MainView extends LitElement {
         this.requestUpdate();
     }
 
+    async _saveGigaamResponseProvider(val) {
+        this._gigaamResponseProvider = val;
+        this._codexError = false;
+        await cheatingDaddy.storage.updatePreference('gigaamResponseProvider', val);
+        this.requestUpdate();
+    }
+
     async _saveCodexCliPath(val) {
         this._codexCliPath = val;
         this._codexError = false;
@@ -1043,6 +1059,20 @@ export class MainView extends LitElement {
     async _saveCodexModel(val) {
         this._codexModel = val;
         await cheatingDaddy.storage.updatePreference('codexModel', val);
+        this.requestUpdate();
+    }
+
+    async _saveDeepseekApiKey(val) {
+        this._deepseekApiKey = val;
+        this._codexError = false;
+        const credentials = await cheatingDaddy.storage.getCredentials().catch(() => ({}));
+        await cheatingDaddy.storage.setCredentials({ ...credentials, deepseekApiKey: val });
+        this.requestUpdate();
+    }
+
+    async _saveDeepseekModel(val) {
+        this._deepseekModel = val;
+        await cheatingDaddy.storage.updatePreference('deepseekModel', val);
         this.requestUpdate();
     }
 
@@ -1084,7 +1114,8 @@ export class MainView extends LitElement {
                 return;
             }
         } else if (this._mode === 'codex') {
-            if (!this._gigaamPythonPath.trim() || !this._codexCliPath.trim()) {
+            const providerMissing = this._gigaamResponseProvider === 'deepseek' ? !this._deepseekApiKey.trim() : !this._codexCliPath.trim();
+            if (!this._gigaamPythonPath.trim() || providerMissing) {
                 this._codexError = true;
                 this.requestUpdate();
                 return;
@@ -1294,7 +1325,7 @@ export class MainView extends LitElement {
 
             <div class="mode-links">
                 <button class="mode-link" @click=${() => this._saveMode('local')}>Use local AI</button>
-                <button class="mode-link" @click=${() => this._saveMode('codex')}>Use GigaAM + Codex CLI</button>
+                <button class="mode-link" @click=${() => this._saveMode('codex')}>Use GigaAM + AI provider</button>
             </div>
         `;
     }
@@ -1366,12 +1397,12 @@ export class MainView extends LitElement {
 
             <div class="mode-links">
                 <button class="mode-link" @click=${() => this._saveMode('byok')}>Use own API keys</button>
-                <button class="mode-link" @click=${() => this._saveMode('codex')}>Use GigaAM + Codex CLI</button>
+                <button class="mode-link" @click=${() => this._saveMode('codex')}>Use GigaAM + AI provider</button>
             </div>
         `;
     }
 
-    // ── GigaAM + Codex CLI mode ──
+    // ── GigaAM + AI provider mode ──
 
     _renderCodexMode() {
         return html`
@@ -1412,31 +1443,67 @@ export class MainView extends LitElement {
                 <summary class="config-summary">
                     <span class="config-summary-text">
                         <span class="config-summary-title">AI responses</span>
-                        <span class="config-summary-description">Authenticated Codex CLI, no Gemini key</span>
+                        <span class="config-summary-description">
+                            ${this._gigaamResponseProvider === 'deepseek' ? 'Official DeepSeek API' : 'Authenticated Codex CLI'}
+                        </span>
                     </span>
                     ${this._renderConfigChevron()}
                 </summary>
                 <div class="config-content">
                     <div class="form-group">
-                        <label class="form-label">Codex executable</label>
-                        <input
-                            type="text"
-                            placeholder="codex"
-                            .value=${this._codexCliPath}
-                            @input=${event => this._saveCodexCliPath(event.target.value)}
-                            class=${this._codexError && !this._codexCliPath.trim() ? 'error' : ''}
-                        />
+                        <label class="form-label">Response provider</label>
+                        <select .value=${this._gigaamResponseProvider} @change=${event => this._saveGigaamResponseProvider(event.target.value)}>
+                            <option value="codex">Codex CLI</option>
+                            <option value="deepseek">DeepSeek API</option>
+                        </select>
                     </div>
 
-                    <div class="form-group">
-                        <label class="form-label">Codex model</label>
-                        <input
-                            type="text"
-                            placeholder="gpt-5.6-sol"
-                            .value=${this._codexModel}
-                            @input=${event => this._saveCodexModel(event.target.value)}
-                        />
-                    </div>
+                    ${this._gigaamResponseProvider === 'deepseek'
+                        ? html`
+                              <div class="form-group">
+                                  <label class="form-label">DeepSeek API key</label>
+                                  <input
+                                      type="password"
+                                      autocomplete="off"
+                                      placeholder="sk-..."
+                                      .value=${this._deepseekApiKey}
+                                      @input=${event => this._saveDeepseekApiKey(event.target.value)}
+                                      class=${this._codexError && !this._deepseekApiKey.trim() ? 'error' : ''}
+                                  />
+                                  <div class="form-hint">Stored locally and sent only to the official api.deepseek.com endpoint.</div>
+                              </div>
+
+                              <div class="form-group">
+                                  <label class="form-label">DeepSeek model</label>
+                                  <select .value=${this._deepseekModel} @change=${event => this._saveDeepseekModel(event.target.value)}>
+                                      <option value="deepseek-flash">DeepSeek V4.1 Flash — fast, vision capable</option>
+                                      <option value="deepseek-v4-pro">deepseek-v4-pro — higher quality, text only</option>
+                                  </select>
+                                  <div class="form-hint">Thinking is disabled for lower response latency. Answers stream into the UI.</div>
+                              </div>
+                          `
+                        : html`
+                              <div class="form-group">
+                                  <label class="form-label">Codex executable</label>
+                                  <input
+                                      type="text"
+                                      placeholder="codex"
+                                      .value=${this._codexCliPath}
+                                      @input=${event => this._saveCodexCliPath(event.target.value)}
+                                      class=${this._codexError && !this._codexCliPath.trim() ? 'error' : ''}
+                                  />
+                              </div>
+
+                              <div class="form-group">
+                                  <label class="form-label">Codex model</label>
+                                  <input
+                                      type="text"
+                                      placeholder="gpt-5.6-sol"
+                                      .value=${this._codexModel}
+                                      @input=${event => this._saveCodexModel(event.target.value)}
+                                  />
+                              </div>
+                          `}
 
                     <div class="form-group">
                         <label class="form-label">Working directory</label>
@@ -1447,17 +1514,19 @@ export class MainView extends LitElement {
                             @input=${event => this._saveCodexWorkingDirectory(event.target.value)}
                         />
                         <div class="form-hint">
-                            Put <code>lab.md</code> in this directory. It is loaded once as read-only context. GPT-5.6 Sol runs with low effort and
-                            standard speed; shell, web, apps, plugins, and user MCP configuration are disabled. Sign in once with
-                            <code>codex login</code>.
+                            Put <code>lab.md</code> in this directory. It is loaded once and relevant sections are supplied to the selected provider.
+                            ${this._gigaamResponseProvider === 'codex'
+                                ? html`Codex runs with low effort; shell, web, apps, plugins, and user MCP configuration are disabled. Sign in once
+                                      with <code>codex login</code>.`
+                                : 'DeepSeek uses the official streaming API without tools or web search.'}
                         </div>
                     </div>
                 </div>
             </details>
 
             <div class="config-note">
-                The first start downloads the selected GigaAM weights. Spoken segments are limited to 24 seconds so they stay within GigaAM's
-                short-form inference limit.
+                GigaAM performs all speech transcription locally for both providers. The first start downloads its weights. Spoken segments are
+                limited to 24 seconds so they stay within GigaAM's short-form inference limit.
             </div>
 
             ${this._renderStartButton()} ${this._renderDivider()}
@@ -1493,14 +1562,14 @@ export class MainView extends LitElement {
                       `
                     : html`
                           <div class="page-title">
-                              Cheating Daddy <span class="mode-suffix">${this._mode === 'codex' ? 'GigaAM + Codex' : 'BYOK'}</span>
+                              Cheating Daddy <span class="mode-suffix">${this._mode === 'codex' ? 'GigaAM + AI' : 'BYOK'}</span>
                           </div>
                       `}
                 <div class="page-subtitle">
                     ${this._mode === 'byok'
                         ? 'Bring your own API keys'
                         : this._mode === 'codex'
-                          ? 'Local Russian speech recognition with Codex CLI responses'
+                          ? `Local GigaAM transcription with ${this._gigaamResponseProvider === 'deepseek' ? 'DeepSeek API' : 'Codex CLI'} responses`
                           : 'Run models locally on your machine'}
                 </div>
 

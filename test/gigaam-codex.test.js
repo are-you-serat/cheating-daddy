@@ -6,10 +6,12 @@ const test = require('node:test');
 const {
     buildCodexAppServerArgs,
     buildCodexArgs,
+    buildDeepSeekRequest,
     createWavBuffer,
     loadReferenceContext,
     normalizeReferenceMarkdown,
     parseCodexEvent,
+    parseDeepSeekSseEvent,
     selectReferenceContext,
 } = require('../src/utils/gigaam-codex');
 
@@ -93,4 +95,21 @@ test('buildCodexAppServerArgs enables streaming server without agent tools or fa
     assert.match(joined, /web_search="disabled"/);
     assert.match(joined, /mcp_servers=\{\}/);
     assert.doesNotMatch(joined, /service_tier/);
+});
+
+test('parseDeepSeekSseEvent extracts streamed answer text and completion', () => {
+    const chunk = 'data: {"choices":[{"delta":{"content":"ответ"}}]}';
+
+    assert.deepEqual(parseDeepSeekSseEvent(chunk), { done: false, text: 'ответ' });
+    assert.deepEqual(parseDeepSeekSseEvent('data: [DONE]'), { done: true, text: '' });
+});
+
+test('buildDeepSeekRequest uses the official non-thinking streaming format', () => {
+    const request = buildDeepSeekRequest({ deepseekModel: 'deepseek-flash' }, 'Вопрос');
+
+    assert.equal(request.model, 'deepseek-flash');
+    assert.equal(request.stream, true);
+    assert.deepEqual(request.stream_options, { include_usage: true });
+    assert.deepEqual(request.thinking, { type: 'disabled' });
+    assert.deepEqual(request.messages.at(-1), { role: 'user', content: 'Вопрос' });
 });

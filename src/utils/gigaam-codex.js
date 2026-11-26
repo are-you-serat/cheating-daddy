@@ -16,6 +16,10 @@ const MAX_CODEX_OUTPUT_BYTES = 10 * 1024 * 1024;
 const MAX_REFERENCE_BYTES = 512 * 1024;
 const MAX_REFERENCE_PROMPT_CHARS = 4000;
 const DEFAULT_CODEX_MODEL = 'gpt-5.6-sol';
+const DEFAULT_DEEPSEEK_MODEL = 'deepseek-flash';
+const DEEPSEEK_API_URL = 'https://api.deepseek.com/chat/completions';
+const SUPPORTED_RESPONSE_PROVIDERS = new Set(['codex', 'deepseek']);
+const SUPPORTED_DEEPSEEK_MODELS = new Set(['deepseek-flash', 'deepseek-v4-pro']);
 const VAD_CONFIG = { energyThreshold: 0.008, speechFramesRequired: 2, silenceFramesRequired: 7 };
 
 let workerProcess = null;
@@ -32,7 +36,8 @@ let codexRequestId = 0;
 let codexPendingRequests = new Map();
 let codexThreadId = null;
 let activeCodexTurn = null;
-let codexQueue = Promise.resolve();
+let activeDeepSeekController = null;
+let providerQueue = Promise.resolve();
 let isActive = false;
 let isSpeaking = false;
 let speechBuffers = [];
@@ -68,7 +73,7 @@ function validateCommand(value, fallback, label) {
 function validateWorkingDirectory(value) {
     const directory = typeof value === 'string' && value.trim() ? path.resolve(expandHome(value.trim())) : os.tmpdir();
     if (!fs.existsSync(directory) || !fs.statSync(directory).isDirectory()) {
-        throw new Error(`Codex working directory does not exist: ${directory}`);
+        throw new Error(`Working directory does not exist: ${directory}`);
     }
     return directory;
 }
@@ -79,16 +84,38 @@ function normalizeConfig(config) {
         throw new Error(`Unsupported GigaAM model: ${model}`);
     }
 
+    const provider = typeof config?.provider === 'string' ? config.provider.trim() : 'deepseek';
+    if (!SUPPORTED_RESPONSE_PROVIDERS.has(provider)) {
+        throw new Error(`Unsupported response provider: ${provider}`);
+    }
+
     const codexModel = typeof config?.codexModel === 'string' && config.codexModel.trim() ? config.codexModel.trim() : DEFAULT_CODEX_MODEL;
     if (codexModel.length > 200 || /[\0\r\n]/.test(codexModel)) {
         throw new Error('Codex model name is invalid');
     }
 
+    const deepseekModel =
+        typeof config?.deepseekModel === 'string' && config.deepseekModel.trim() ? config.deepseekModel.trim() : DEFAULT_DEEPSEEK_MODEL;
+    if (!SUPPORTED_DEEPSEEK_MODELS.has(deepseekModel)) {
+        throw new Error(`Unsupported DeepSeek model: ${deepseekModel}`);
+    }
+
+    const deepseekApiKey = typeof config?.deepseekApiKey === 'string' ? config.deepseekApiKey.trim() : '';
+    if (deepseekApiKey.length > 4096 || /[\0\r\n]/.test(deepseekApiKey)) {
+        throw new Error('DeepSeek API key is invalid');
+    }
+    if (provider === 'deepseek' && !deepseekApiKey) {
+        throw new Error('DeepSeek API key is required');
+    }
+
     return {
+        provider,
         pythonPath: validateCommand(config?.pythonPath, process.platform === 'win32' ? 'python' : 'python3', 'Python'),
         codexPath: validateCommand(config?.codexPath, process.platform === 'win32' ? 'codex.exe' : 'codex', 'Codex'),
         gigaamModel: model,
         codexModel,
+        deepseekApiKey,
+        deepseekModel,
         workingDirectory: validateWorkingDirectory(config?.workingDirectory),
     };
 }
@@ -410,7 +437,7 @@ function transcribeAudio(pcm16kBuffer) {
     });
 }
 
-function buildCodexPrompt(transcription) {
+function buildProviderPrompt(transcription) {
     const retrievalQuery = [...conversationHistory.slice(-1).map(turn => turn.user), transcription].join(' ');
     const selectedReference = selectReferenceContext(referenceContext, retrievalQuery);
     return [
@@ -484,6 +511,131 @@ function parseCodexEvent(line) {
         }
     } catch {}
     return '';
+}
+
+function parseDeepSeekSseEvent(eventBlock) {
+    const data = eventBlock
+        .split(/\r?\n/)
+        .filter(line => line.startsWith('data:'))
+        .map(line => line.slice(5).trimStart())
+        .join('\n')
+        .trim();
+    if (!data) return { done: false, text: '' };
+    if (data === '[DONE]') return { done: true, text: '' };
+
+    try {
+        const event = JSON.parse(data);
+        return { done: false, text: event.choices?.[0]?.delta?.content || '' };
+    } catch (error) {
+        throw new Error(`Invalid DeepSeek stream event: ${error.message}`);
+    }
+}
+
+function buildDeepSeekRequest(config, prompt, imageBase64 = null) {
+    const recentMessages = conversationHistory.slice(-3).flatMap(turn => [
+        { role: 'user', content: turn.user },
+        { role: 'assistant', content: turn.assistant },
+    ]);
+    const content = imageBase64
+        ? [
+              { type: 'text', text: prompt },
+              { type: 'image_url', image_url: { url: `data:image/jpeg;base64,${imageBase64}`, detail: 'low' } },
+          ]
+        : prompt;
+
+    return {
+        model: config.deepseekModel || DEFAULT_DEEPSEEK_MODEL,
+        messages: [...recentMessages, { role: 'user', content }],
+        stream: true,
+        stream_options: { include_usage: true },
+        thinking: { type: 'disabled' },
+        max_tokens: 512,
+        temperature: 0.2,
+    };
+}
+
+function emitStreamedResponse(text, isFirst) {
+    sendToRenderer(isFirst ? 'new-response' : 'update-response', text);
+}
+
+async function runDeepSeek(prompt, imageBase64 = null) {
+    if (!sessionConfig || sessionConfig.provider !== 'deepseek') throw new Error('DeepSeek session is not configured');
+    if (activeDeepSeekController) throw new Error('A DeepSeek request is already running');
+    if (imageBase64 && sessionConfig.deepseekModel !== 'deepseek-flash') {
+        throw new Error('Screenshots require the vision-capable deepseek-flash model');
+    }
+
+    const controller = new AbortController();
+    activeDeepSeekController = controller;
+    const timeout = setTimeout(() => controller.abort(new Error('DeepSeek request timed out')), CODEX_TIMEOUT_MS);
+    const startedAt = Date.now();
+    let firstDeltaAt = null;
+    let fullText = '';
+    let isFirst = true;
+
+    try {
+        const response = await fetch(DEEPSEEK_API_URL, {
+            method: 'POST',
+            headers: {
+                Authorization: `Bearer ${sessionConfig.deepseekApiKey}`,
+                'Content-Type': 'application/json',
+            },
+            body: JSON.stringify(buildDeepSeekRequest(sessionConfig, prompt, imageBase64)),
+            signal: controller.signal,
+        });
+        if (!response.ok) {
+            const body = (await response.text()).slice(0, 4096);
+            throw new Error(`DeepSeek API returned ${response.status}: ${body || response.statusText}`);
+        }
+        if (!response.body) throw new Error('DeepSeek API returned no response stream');
+
+        const decoder = new TextDecoder();
+        let buffer = '';
+        let done = false;
+        for await (const chunk of response.body) {
+            buffer += decoder.decode(chunk, { stream: true });
+            const events = buffer.split(/\r?\n\r?\n/);
+            buffer = events.pop() || '';
+            for (const eventBlock of events) {
+                const event = parseDeepSeekSseEvent(eventBlock);
+                if (event.done) {
+                    done = true;
+                    break;
+                }
+                if (!event.text) continue;
+                fullText += event.text;
+                if (Buffer.byteLength(fullText, 'utf8') > MAX_CODEX_OUTPUT_BYTES) {
+                    throw new Error('DeepSeek output exceeded the safety limit');
+                }
+                if (firstDeltaAt === null) {
+                    firstDeltaAt = Date.now();
+                    console.log(`[Latency] DeepSeek first text delta: ${firstDeltaAt - startedAt} ms`);
+                }
+                emitStreamedResponse(fullText, isFirst);
+                isFirst = false;
+            }
+            if (done) break;
+        }
+
+        if (buffer.trim()) {
+            const event = parseDeepSeekSseEvent(buffer);
+            if (event.text) {
+                fullText += event.text;
+                emitStreamedResponse(fullText, isFirst);
+            }
+        }
+        if (!fullText.trim()) throw new Error('DeepSeek returned an empty response');
+        console.log(`[Latency] DeepSeek completed: ${Date.now() - startedAt} ms`);
+        return fullText.trim();
+    } catch (error) {
+        if (controller.signal.aborted && error.name === 'AbortError') {
+            throw new Error(controller.signal.reason?.message || 'DeepSeek request cancelled');
+        }
+        throw error;
+    } finally {
+        clearTimeout(timeout);
+        if (activeDeepSeekController === controller) activeDeepSeekController = null;
+    }
 }
 
 function sendCodexServerMessage(message) {
@@ -673,10 +825,11 @@ async function runCodex(prompt, imagePath = null) {
     return completion;
 }
 
-async function answerWithCodex(transcription, imagePath = null) {
-    const prompt = buildCodexPrompt(transcription);
-    sendToRenderer('update-status', 'Codex is answering...');
-    const response = await runCodex(prompt, imagePath);
+async function answerWithProvider(transcription, { imagePath = null, imageBase64 = null } = {}) {
+    const prompt = buildProviderPrompt(transcription);
+    const providerName = sessionConfig?.provider === 'deepseek' ? 'DeepSeek' : 'Codex';
+    sendToRenderer('update-status', `${providerName} is answering...`);
+    const response = sessionConfig.provider === 'deepseek' ? await runDeepSeek(prompt, imageBase64) : await runCodex(prompt, imagePath);
     conversationHistory.push({ user: transcription.trim(), assistant: response });
     conversationHistory = conversationHistory.slice(-20);
     saveConversationTurn(transcription, response);
@@ -684,9 +837,9 @@ async function answerWithCodex(transcription, imagePath = null) {
     return response;
 }
 
-function enqueueCodex(transcription, imagePath = null) {
-    const task = codexQueue.then(() => answerWithCodex(transcription, imagePath));
-    codexQueue = task.catch(() => {});
+function enqueueProvider(transcription, options = {}) {
+    const task = providerQueue.then(() => answerWithProvider(transcription, options));
+    providerQueue = task.catch(() => {});
     return task;
 }
 
@@ -706,14 +859,15 @@ async function handleSpeechEnd(audioData) {
             return;
         }
         console.log('[GigaAM] Transcription:', transcription);
-        await enqueueCodex(transcription);
+        await enqueueProvider(transcription);
         const finishedAt = Date.now();
+        const providerName = sessionConfig?.provider === 'deepseek' ? 'DeepSeek' : 'Codex';
         console.log(
-            `[Latency] GigaAM: ${transcriptionFinishedAt - requestStartedAt} ms; Codex: ${finishedAt - transcriptionFinishedAt} ms; total: ${finishedAt - requestStartedAt} ms`
+            `[Latency] GigaAM: ${transcriptionFinishedAt - requestStartedAt} ms; ${providerName}: ${finishedAt - transcriptionFinishedAt} ms; total: ${finishedAt - requestStartedAt} ms`
         );
     } catch (error) {
-        console.error('[GigaAM + Codex] Request failed:', error);
-        sendToRenderer('update-status', 'GigaAM/Codex error: ' + error.message);
+        console.error('[GigaAM + AI] Request failed:', error);
+        sendToRenderer('update-status', 'GigaAM/AI error: ' + error.message);
     }
 }
 
@@ -767,29 +921,32 @@ async function initializeSession(config, profile, customPrompt) {
         resetAudioState();
 
         if (referenceContext) {
-            console.log(`[Codex context] Loaded ${referenceContext.name}: ${referenceContext.bytes} bytes`);
+            console.log(`[AI context] Loaded ${referenceContext.name}: ${referenceContext.bytes} bytes`);
         } else {
-            console.warn(`[Codex context] No lab.md found in ${sessionConfig.workingDirectory}`);
+            console.warn(`[AI context] No lab.md found in ${sessionConfig.workingDirectory}`);
         }
 
-        sendToRenderer('update-status', 'Checking Codex CLI...');
-        await checkExecutable(sessionConfig.codexPath, ['--version'], 'Codex CLI', sessionConfig.workingDirectory);
+        if (sessionConfig.provider === 'codex') {
+            sendToRenderer('update-status', 'Checking Codex CLI...');
+            await checkExecutable(sessionConfig.codexPath, ['--version'], 'Codex CLI', sessionConfig.workingDirectory);
 
-        sendToRenderer('update-status', 'Starting Codex streaming...');
-        await startCodexServer(sessionConfig);
+            sendToRenderer('update-status', 'Starting Codex streaming...');
+            await startCodexServer(sessionConfig);
+        }
 
         sendToRenderer('update-status', `Loading GigaAM ${sessionConfig.gigaamModel}...`);
         await startWorker(sessionConfig);
         initializeNewSession(profile, customPrompt);
         isActive = true;
         sendToRenderer('session-initializing', false);
-        sendToRenderer('update-status', 'GigaAM + Codex ready - Listening...');
+        const providerName = sessionConfig.provider === 'deepseek' ? 'DeepSeek' : 'Codex';
+        sendToRenderer('update-status', `GigaAM + ${providerName} ready - Listening...`);
         return true;
     } catch (error) {
-        console.error('[GigaAM + Codex] Initialization failed:', error);
+        console.error('[GigaAM + AI] Initialization failed:', error);
         closeSession();
         sendToRenderer('session-initializing', false);
-        sendToRenderer('update-status', 'GigaAM/Codex setup error: ' + error.message);
+        sendToRenderer('update-status', 'GigaAM/AI setup error: ' + error.message);
         return false;
     }
 }
@@ -801,28 +958,37 @@ function processAudio(monoChunk24k) {
 }
 
 async function sendText(text) {
-    if (!isActive) return { success: false, error: 'No active GigaAM + Codex session' };
+    if (!isActive) return { success: false, error: 'No active GigaAM + AI session' };
     try {
-        const response = await enqueueCodex(text.trim());
+        const response = await enqueueProvider(text.trim());
         return { success: true, text: response };
     } catch (error) {
-        sendToRenderer('update-status', 'Codex error: ' + error.message);
+        sendToRenderer('update-status', 'AI provider error: ' + error.message);
         return { success: false, error: error.message };
     }
 }
 
 async function sendImage(base64Data, prompt) {
-    if (!isActive) return { success: false, error: 'No active GigaAM + Codex session' };
+    if (!isActive) return { success: false, error: 'No active GigaAM + AI session' };
     const imageBuffer = Buffer.from(base64Data, 'base64');
     if (imageBuffer.length < 1000 || imageBuffer.length > 25 * 1024 * 1024) {
         return { success: false, error: 'Invalid image size' };
+    }
+
+    if (sessionConfig.provider === 'deepseek') {
+        try {
+            const response = await enqueueProvider(prompt?.trim() || 'Analyze this screenshot and answer the user.', { imageBase64: base64Data });
+            return { success: true, text: response, model: sessionConfig.deepseekModel };
+        } catch (error) {
+            return { success: false, error: error.message };
+        }
     }
 
     const tempDirectory = await fs.promises.mkdtemp(path.join(os.tmpdir(), 'cheating-daddy-codex-'));
     const imagePath = path.join(tempDirectory, 'screenshot.jpg');
     try {
         await fs.promises.writeFile(imagePath, imageBuffer, { mode: 0o600 });
-        const response = await enqueueCodex(prompt?.trim() || 'Analyze this screenshot and answer the user.', imagePath);
+        const response = await enqueueProvider(prompt?.trim() || 'Analyze this screenshot and answer the user.', { imagePath });
         return { success: true, text: response, model: 'codex-cli' };
     } catch (error) {
         return { success: false, error: error.message };
@@ -839,6 +1005,10 @@ function closeSession() {
     conversationHistory = [];
     referenceContext = null;
 
+    if (activeDeepSeekController) {
+        activeDeepSeekController.abort(new Error('GigaAM session closed'));
+        activeDeepSeekController = null;
+    }
     stopCodexServer();
     if (workerProcess) {
         if (workerProcess.stdin.writable) workerProcess.stdin.write(`${JSON.stringify({ type: 'shutdown' })}\n`);
@@ -851,7 +1021,7 @@ function closeSession() {
     workerReadyPromise = null;
     workerReadyResolve = null;
     workerReadyReject = null;
-    codexQueue = Promise.resolve();
+    providerQueue = Promise.resolve();
 }
 
 module.exports = {
@@ -867,4 +1037,6 @@ module.exports = {
     selectReferenceContext,
     buildCodexArgs,
     buildCodexAppServerArgs,
+    buildDeepSeekRequest,
+    parseDeepSeekSseEvent,
 };
