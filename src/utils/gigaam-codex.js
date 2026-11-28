@@ -21,6 +21,8 @@ const DEEPSEEK_API_URL = 'https://api.deepseek.com/chat/completions';
 const SUPPORTED_RESPONSE_PROVIDERS = new Set(['codex', 'deepseek']);
 const SUPPORTED_DEEPSEEK_MODELS = new Set(['deepseek-flash', 'deepseek-v4-pro']);
 const VAD_CONFIG = { energyThreshold: 0.008, speechFramesRequired: 2, silenceFramesRequired: 7 };
+const QUESTION_START_PATTERN =
+    /^(?:а\s+)?(?:кто|что|где|куда|откуда|когда|почему|зачем|как|каков|какова|какое|какие|какой|какая|чей|чья|чьи|чему|чем|сколько|назовите|объясните|расскажите|перечислите|сформулируйте|дайте\s+определение|в\s+чем|в\s+чём|можно\s+ли|верно\s+ли|правда\s+ли)(?=$|[\s,.:;!?—-])/iu;
 
 let workerProcess = null;
 let workerReadBuffer = '';
@@ -132,6 +134,11 @@ function normalizeReferenceMarkdown(markdown) {
                 return match;
             }
         });
+}
+
+function isLikelyQuestion(text) {
+    const normalized = typeof text === 'string' ? text.trim().toLocaleLowerCase('ru-RU').replace(/\s+/g, ' ') : '';
+    return normalized.includes('?') || QUESTION_START_PATTERN.test(normalized);
 }
 
 function loadReferenceContext(workingDirectory) {
@@ -859,6 +866,11 @@ async function handleSpeechEnd(audioData) {
             return;
         }
         console.log('[GigaAM] Transcription:', transcription);
+        if (!isLikelyQuestion(transcription)) {
+            console.log(`[GigaAM] Ignored non-question transcription (${transcriptionFinishedAt - requestStartedAt} ms)`);
+            sendToRenderer('update-status', 'Listening... (no question detected)');
+            return;
+        }
         await enqueueProvider(transcription);
         const finishedAt = Date.now();
         const providerName = sessionConfig?.provider === 'deepseek' ? 'DeepSeek' : 'Codex';
@@ -1033,6 +1045,7 @@ module.exports = {
     parseCodexEvent,
     createWavBuffer,
     normalizeReferenceMarkdown,
+    isLikelyQuestion,
     loadReferenceContext,
     selectReferenceContext,
     buildCodexArgs,

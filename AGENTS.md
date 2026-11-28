@@ -60,6 +60,10 @@ changes affecting Electron packaging, also run `npm run package`.
 
 - **Shared transcription** – the `GigaAM + AI` mode always transcribes locally
   with GigaAM v3 before sending text to an answer provider.
+- **Question gating** – automatic GigaAM transcripts are sent to the answer
+  provider only when the local question detector recognizes a question mark,
+  Russian question word or imperative prompt. Manual text and screenshots must
+  bypass this filter.
 - **Default provider** – the official DeepSeek API with DeepSeek V4.1 Flash
   (`deepseek-flash`). Codex CLI remains available as an alternative.
 - **Provider implementation** – keep provider routing, GigaAM worker lifecycle,
