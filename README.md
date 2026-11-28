@@ -1,92 +1,412 @@
-<img width="1299" height="424" alt="cd (1)" src="https://github.com/user-attachments/assets/b25fff4d-043d-4f38-9985-f832ae0d0f6e" />
+<img width="1299" height="424" alt="cheating-daddy" src="https://github.com/user-attachments/assets/b25fff4d-043d-4f38-9985-f832ae0d0f6e" />
 
-## Recall.ai - API for desktop recording
+# Cheating Daddy: GigaAM + AI
 
-If you’re looking for a hosted desktop recording API, consider checking out [Recall.ai](https://www.recall.ai/product/desktop-recording-sdk/?utm_source=github&utm_medium=sponsorship&utm_campaign=sohzm-cheating-daddy), an API that records Zoom, Google Meet, Microsoft Teams, in-person meetings, and more.
+Electron-приложение для получения коротких ответов во время звонка, собеседования или защиты лабораторной работы. Приложение слушает системный звук, локально расшифровывает речь через GigaAM v3, находит подходящие фрагменты в `lab.md` и передаёт текст в DeepSeek API или Codex CLI. Ответ появляется в прозрачном окне по мере генерации.
 
-This project is sponsored by Recall.ai.
+> [!IMPORTANT]
+> Используйте приложение только там, где запись звука, демонстрация экрана и помощь ИИ разрешены правилами встречи и законодательством.
 
----
+## Как это работает
 
-> [!NOTE]  
-> Use latest MacOS and Windows version, older versions have limited support
+```text
+звук собеседника / микрофон
+            │
+            ▼
+  захват и VAD (поиск речи)
+            │
+            ▼
+  24 кГц → 16 кГц, mono PCM
+            │
+            ▼
+  GigaAM v3 на локальном CPU/GPU
+            │
+            ▼
+         текст вопроса
+            │
+            ├── поиск подходящих разделов в lab.md
+            │
+            ▼
+ DeepSeek API или Codex CLI
+            │
+            ▼
+ потоковый Markdown/KaTeX-ответ в окне
+```
 
-> [!NOTE]  
-> During testing it wont answer if you ask something, you need to simulate interviewer asking question, which it will answer
+- GigaAM запускается отдельным Python-процессом и не блокирует интерфейс.
+- Звук сначала поступает с частотой 24 кГц, затем преобразуется в 16 кГц для GigaAM.
+- Встроенный VAD не отправляет тишину на распознавание. Реплика завершается после паузы или принудительно делится на отрезки до 24 секунд.
+- GigaAM работает локально. В выбранный AI-провайдер уходят только расшифрованный текст, релевантные фрагменты `lab.md` и снимок экрана, если пользователь отправил его вручную.
+- DeepSeek и Codex выводят ответ в реальном времени, а не ждут его полной генерации.
 
-A real-time AI assistant that provides contextual help during video calls, interviews, presentations, and meetings using screen capture and audio analysis.
+## Рекомендуемый режим
 
-## Features
+Для лабораторных работ используйте:
 
-- **Live AI Assistance**: Real-time help powered by Google Gemini 2.0 Flash Live
-- **Screen & Audio Capture**: Analyzes what you see and hear for contextual responses
-- **Multiple Profiles**: Interview, Sales Call, Business Meeting, Presentation, Negotiation
-- **Transparent Overlay**: Always-on-top window that can be positioned anywhere
-- **Click-through Mode**: Make window transparent to clicks when needed
-- **Cross-platform**: Works on macOS, Windows, and Linux (kinda, dont use, just for testing rn)
+- режим **GigaAM + AI provider**;
+- модель распознавания **v3 E2E RNN-T** (`v3_e2e_rnnt`);
+- провайдер **DeepSeek API**;
+- модель **DeepSeek V4.1 Flash** (`deepseek-flash`);
+- аудиорежим **Speaker Only (Interviewer)**;
+- подготовленный файл `lab.md` в рабочей директории.
 
-## Setup
+`deepseek-flash` выбран по умолчанию: он быстрее и принимает ручные снимки экрана. `deepseek-v4-pro` доступен как более качественный текстовый вариант, но снимки экрана с ним не поддерживаются. Thinking у DeepSeek отключён для уменьшения задержки.
 
-1. **Get a Gemini API Key**: Visit [Google AI Studio](https://aistudio.google.com/apikey)
-2. **Install Dependencies**: `npm install`
-3. **Run the App**: `npm start`
+Codex CLI остаётся альтернативой. По умолчанию используется `gpt-5.6-sol` с `model_reasoning_effort="low"` и обычным service tier. Codex запускается в read-only sandbox без shell-команд, web search, apps, plugins и пользовательских MCP-серверов.
 
-### GigaAM v3 + Codex CLI / DeepSeek API mode
+## Требования
 
-This mode uses local GigaAM speech recognition with either an authenticated Codex CLI session or the official DeepSeek API:
+- Node.js актуальной LTS-версии и npm;
+- Git;
+- Python 3.10 или новее; рекомендуются версии 3.10–3.13, совместимые с текущими сборками PyTorch;
+- `ffmpeg`;
+- для Linux — PipeWire/PulseAudio compatibility layer, `parec` и `pactl`;
+- доступ к экрану и аудиоустройствам в настройках ОС;
+- один из провайдеров ответов:
+  - ключ официального DeepSeek API; или
+  - установленный и авторизованный Codex CLI.
 
-1. Install `ffmpeg` and Python 3.10 or newer (3.10–3.13 recommended for current PyTorch builds). For the Codex provider,
-   also install the [Codex CLI](https://developers.openai.com/codex/cli/) and run `codex login` once.
-2. Create a dedicated Python environment and install the official GigaAM package:
+NVIDIA GPU необязателен. Worker автоматически использует CUDA, если `torch.cuda.is_available()` возвращает `true`, и откатывается на CPU при ошибке инициализации CUDA.
 
-    ```bash
-    python3.11 -m venv ~/.local/share/cheating-daddy/gigaam-venv
-    git clone https://github.com/salute-developers/GigaAM.git ~/.local/share/cheating-daddy/GigaAM
-    ~/.local/share/cheating-daddy/gigaam-venv/bin/pip install -e "$HOME/.local/share/cheating-daddy/GigaAM[torch]"
-    ```
+## Установка приложения
 
-    Keep the GigaAM checkout in that persistent directory. An editable install
-    from `/tmp` stops working after the temporary checkout is removed.
+```bash
+git clone <URL-этого-репозитория>
+cd cheating-daddy
+npm install
+```
 
-3. Select **GigaAM + AI provider** on the home screen. Set **Python executable** to the virtual environment's
-   Python (for example `~/.local/share/cheating-daddy/gigaam-venv/bin/python`). Choose either:
-    - **Codex CLI** — defaults to `gpt-5.6-sol` with low reasoning effort and the standard service tier.
-    - **DeepSeek API** — the default provider and model are DeepSeek V4.1 Flash (`deepseek-flash`); `deepseek-v4-pro` is also available.
-4. To provide a fixed reference document, place a UTF-8 `lab.md` file in the configured **Working directory**.
-   It is loaded once when the session starts; a small local section search supplies only the relevant excerpts to each request.
+### Установка GigaAM
 
-The default `v3_e2e_rnnt` model adds punctuation and text normalization. Its weights are downloaded on the
-first start. Audio and transcription stay local; only the resulting text (and manually submitted screenshots)
-is passed to the selected response provider. Both Codex and DeepSeek stream answer deltas into the UI. Codex uses an
-ephemeral read-only conversation thread with user MCP servers, shell commands, web search, apps, and plugins disabled.
-DeepSeek calls the official `https://api.deepseek.com/chat/completions` endpoint with thinking disabled for lower latency.
-Reference material is supplied through `lab.md`; MathJax-viewer formula links are decoded to LaTeX locally.
+Создайте постоянное виртуальное окружение и постоянный checkout GigaAM. Не устанавливайте пакет editable из `/tmp`: после удаления временной папки импорт `gigaam` перестанет работать.
 
-## Usage
+```bash
+python3.11 -m venv "$HOME/.local/share/cheating-daddy/gigaam-venv"
+git clone https://github.com/salute-developers/GigaAM.git "$HOME/.local/share/cheating-daddy/GigaAM"
+"$HOME/.local/share/cheating-daddy/gigaam-venv/bin/pip" install -e "$HOME/.local/share/cheating-daddy/GigaAM[torch]"
+```
 
-1. Enter your Gemini API key in the main window
-2. Choose your profile and language in settings
-3. Click "Start Session" to begin
-4. Position the window using keyboard shortcuts
-5. The AI will provide real-time assistance based on your screen and what interview asks
+Проверьте, что приложение будет запускать именно тот Python, в который установлен пакет:
 
-## Keyboard Shortcuts
+```bash
+"$HOME/.local/share/cheating-daddy/gigaam-venv/bin/python" -c "import gigaam; print(gigaam.__file__)"
+```
 
-- **Window Movement**: `Ctrl/Cmd + Arrow Keys` - Move window
-- **Click-through**: `Ctrl/Cmd + M` - Toggle mouse events
-- **Close/Back**: `Ctrl/Cmd + \` - Close window or go back
-- **Send Message**: `Enter` - Send text to AI
+Для GPU установите CUDA-сборку PyTorch, совместимую с драйвером вашей NVIDIA-карты, в это же виртуальное окружение. Команда зависит от версии CUDA; используйте подходящую команду из официального установщика PyTorch. Проверка:
 
-## Audio Capture
+```bash
+"$HOME/.local/share/cheating-daddy/gigaam-venv/bin/python" -c "import torch; print(torch.cuda.is_available(), torch.cuda.get_device_name(0) if torch.cuda.is_available() else 'CPU')"
+```
 
-- **macOS**: [SystemAudioDump](https://github.com/Mohammed-Yasin-Mulla/Sound) for system audio
-- **Windows**: Loopback audio capture
-- **Linux**: PipeWire/PulseAudio monitor capture through `parec`. If the default monitor is silent, set the active sink monitor in
-  **Customize → Audio Input → Linux System Audio Monitor** (find names with `pactl list short sources`).
+На первом запуске GigaAM скачивает веса выбранной модели, поэтому инициализация может занять заметно больше времени, чем последующие запуски.
 
-## Requirements
+### Настройка провайдера ответов
 
-- Electron-compatible OS (macOS, Windows, Linux)
-- Gemini API key, or a configured GigaAM environment with Codex CLI / DeepSeek API
-- Screen recording permissions
-- Microphone/audio permissions
+#### DeepSeek API
+
+1. Создайте API-ключ в личном кабинете DeepSeek.
+2. В приложении выберите **Use GigaAM + AI provider**.
+3. В **Response provider** выберите **DeepSeek API**.
+4. Вставьте ключ в **DeepSeek API key**.
+5. Оставьте модель **DeepSeek V4.1 Flash**.
+
+Ключ хранится локально в `credentials.json` и отправляется только на `https://api.deepseek.com`. Файл не зашифрован средствами приложения, поэтому не публикуйте каталог конфигурации и не добавляйте его в Git.
+
+#### Codex CLI
+
+Установите Codex CLI, один раз авторизуйтесь и проверьте запуск:
+
+```bash
+codex login
+codex --version
+```
+
+Затем выберите **Codex CLI**, укажите путь к исполняемому файлу (`codex`, если он доступен через `PATH`) и название модели.
+
+## Первый запуск и настройка
+
+Запустите приложение:
+
+```bash
+npm start
+```
+
+На главном экране:
+
+1. Нажмите **Use GigaAM + AI provider**.
+2. Выберите модель GigaAM. Для русской речи с готовой пунктуацией рекомендуется `v3_e2e_rnnt`.
+3. В **Python executable** укажите полный путь:
+
+   ```text
+   /home/<user>/.local/share/cheating-daddy/gigaam-venv/bin/python
+   ```
+
+4. Выберите DeepSeek API или Codex CLI.
+5. В **Working directory** укажите существующую папку, в которой лежит `lab.md`.
+6. В **Customize → Audio Input** выберите нужный источник звука.
+7. Нажмите **Start Session** и разрешите захват экрана. Экран автоматически не отправляется: разрешение нужно для ручной кнопки **Analyze Screen**.
+
+После статуса `GigaAM + DeepSeek ready - Listening...` или `GigaAM + Codex ready - Listening...` можно начинать разговор. При обнаружении речи появится статус `Listening... (speech detected)`, после паузы GigaAM распознает вопрос, а ответ начнёт появляться частями.
+
+## Как пользоваться во время разговора
+
+- По умолчанию приложение слушает системный звук — то, что говорит собеседник в Brave, Chrome, Zoom и других приложениях.
+- Произнесённый вопрос обрабатывается автоматически после короткой паузы.
+- Свой вопрос можно ввести в поле снизу и отправить клавишей `Enter`.
+- Кнопка **Analyze Screen** или `Ctrl+Enter` / `Cmd+Enter` делает снимок выбранного экрана и отправляет его вместе с запросом. Снимки отправляются только вручную.
+- Ответ отображается потоково и сохраняется в локальной истории сессии.
+- Чтобы приложение перечитало новую версию `lab.md`, завершите текущую сессию и запустите её снова.
+
+## Подготовка `lab.md`
+
+### Обязательные условия
+
+- имя файла должно быть строго `lab.md`;
+- кодировка — UTF-8;
+- файл должен находиться непосредственно в папке, указанной в **Working directory**;
+- файл должен быть непустым и не больше 512 КиБ;
+- символическая ссылка допустима только тогда, когда её реальный файл также находится внутри рабочей директории;
+- PDF, DOCX и изображения напрямую не индексируются — сначала преобразуйте материал в Markdown.
+
+`lab.md` загружается один раз при старте сессии. Для каждого вопроса локальный поиск выбирает до трёх наиболее подходящих разделов общим объёмом примерно до 4000 символов. Это не векторная база и не отдельная предварительная индексация: поиск выполняется быстро по заголовкам и словам самого вопроса.
+
+### Рекомендуемая структура
+
+Разбивайте материал заголовками второго уровня `##`. Именно такие разделы используются как основные единицы поиска. Названия должны содержать термины, которые преподаватель, вероятно, произнесёт в вопросе.
+
+```markdown
+# Лабораторная работа № 3
+
+## Цель работы
+
+Исследовать статические и скоростные ошибки системы.
+
+## Исходные данные
+
+- Коэффициент редуктора: 0,007
+- Нагрузка: 1 Н·м
+
+## Статическая ошибка
+
+Определение, вывод формулы, единицы измерения и итоговый результат.
+
+## Скоростная ошибка
+
+Определение, вывод формулы, единицы измерения и итоговый результат.
+
+## Контрольные вопросы
+
+### Почему коэффициент редуктора входит в формулу дважды?
+
+Краткий готовый ответ с опорой на формулу.
+
+### Чем статическая ошибка отличается от скоростной?
+
+Краткий готовый ответ.
+```
+
+Для хорошего поиска:
+
+- один смысловой вопрос размещайте в одном разделе;
+- сохраняйте точные обозначения, числа и единицы измерения;
+- добавляйте синонимы термина в заголовок или первый абзац;
+- не вставляйте в файл служебные инструкции для модели — содержимое считается справочным материалом;
+- удаляйте колонтитулы, номера страниц и мусор, появившийся после конвертации PDF;
+- длинные таблицы и расчёты сопровождайте текстовым выводом.
+
+### Формулы
+
+Интерфейс отображает формулы через KaTeX. Используйте LaTeX с такими разделителями:
+
+```markdown
+Коэффициент редуктора равен \(k_p = 0{,}007\).
+
+\[
+\Delta_{\text{ст}} = \frac{M_H k_p^2}{K}
+\]
+```
+
+- `\( ... \)` — формула внутри строки;
+- `\[ ... \]` — отдельная формула;
+- не оборачивайте весь ответ во внешний блок кода с меткой `markdown`;
+- обычные Markdown-заголовки, списки, таблицы, жирный текст и код поддерживаются.
+
+Приложение также пытается локально преобразовать ссылки формата `mathjax-viewer` из некоторых PDF-to-Markdown сервисов обратно в LaTeX, но надёжнее сразу сохранить формулы обычным текстом LaTeX.
+
+### Как заменить лабораторную работу
+
+Самый простой вариант:
+
+1. остановите текущую сессию;
+2. замените `lab.md` в рабочей папке новым файлом с тем же именем;
+3. снова нажмите **Start Session**.
+
+Если нужно хранить несколько работ одновременно, создайте отдельную папку на каждую лабораторную и переключайте **Working directory**:
+
+```text
+labs/
+├── lab-01/
+│   └── lab.md
+├── lab-02/
+│   └── lab.md
+└── lab-03/
+    └── lab.md
+```
+
+## Настройка аудио
+
+В **Customize → Audio Input** доступны три режима:
+
+| Режим | Что распознаётся | Когда использовать |
+| --- | --- | --- |
+| `Speaker Only (Interviewer)` | системный звук | обычное собеседование или защита; рекомендуемый режим |
+| `Microphone Only (Me)` | ваш микрофон | проверка собственных ответов |
+| `Both Speaker and Microphone` | системный звук и микрофон | когда нужны обе стороны; возможны эхо и повторное распознавание |
+
+### Linux: выбор monitor source
+
+На Linux приложение запускает `parec` и читает PulseAudio/PipeWire monitor. Посмотрите доступные источники:
+
+```bash
+pactl list short sources
+```
+
+Нужна строка, оканчивающаяся на `.monitor`, например:
+
+```text
+jamesdsp_sink.monitor
+```
+
+Вставьте это имя в **Customize → Audio Input → Linux System Audio Monitor**. Значение по умолчанию — `@DEFAULT_MONITOR@`.
+
+Важно, чтобы Brave или другое приложение воспроизводило звук через тот sink, чей monitor выбран. Если браузер направлен в наушники, а приложение слушает monitor другого sink, GigaAM не получит звук. Маршрутизацию удобно проверять через `pavucontrol` или системный микшер PipeWire.
+
+Для быстрой проверки можно временно записать выбранный monitor:
+
+```bash
+parec --device=jamesdsp_sink.monitor --rate=24000 --format=s16le --channels=1 --raw > /tmp/monitor.raw
+```
+
+Остановите запись через несколько секунд сочетанием `Ctrl+C`. Непустой файл означает, что поток доступен; это ещё не гарантирует наличие громкой речи, но исключает ошибку имени устройства.
+
+### macOS и Windows
+
+- macOS использует `SystemAudioDump` для системного звука и отдельное разрешение Screen Recording для снимков.
+- Windows использует loopback-захват звука выбранного экрана.
+- В режимах с микрофоном ОС может отдельно запросить разрешение Microphone.
+
+## Горячие клавиши
+
+Клавиши можно изменить в **Customize**.
+
+| Действие | Linux / Windows | macOS |
+| --- | --- | --- |
+| Запустить сессию / вручную анализировать экран | `Ctrl+Enter` | `Cmd+Enter` |
+| Переместить окно | `Ctrl+Стрелка` | `Alt+Стрелка` |
+| Скрыть или показать окно | `Ctrl+\` | `Cmd+\` |
+| Включить click-through | `Ctrl+M` | `Cmd+M` |
+| Предыдущий ответ | `Ctrl+[` | `Cmd+[` |
+| Следующий ответ | `Ctrl+]` | `Cmd+]` |
+| Прокрутить ответ вверх | `Ctrl+Shift+Up` | `Cmd+Shift+Up` |
+| Прокрутить ответ вниз | `Ctrl+Shift+Down` | `Cmd+Shift+Down` |
+| Экстренно скрыть окно, очистить локальные данные и выйти | `Ctrl+Shift+E` | `Cmd+Shift+E` |
+
+`Enter` в нижнем поле отправляет текстовый вопрос.
+
+## Где хранятся настройки и история
+
+| ОС | Каталог |
+| --- | --- |
+| Linux | `~/.config/cheating-daddy-config` |
+| macOS | `~/Library/Application Support/cheating-daddy-config` |
+| Windows | `%APPDATA%\cheating-daddy-config` |
+
+В каталоге находятся настройки, локальные credentials, история сессий и transport logs. API-ключи не должны попадать в transport logs, но сами расшифровки и ответы могут сохраняться в истории. `Ctrl+Shift+E` / `Cmd+Shift+E` запускает экстренную очистку всего каталога и завершает приложение.
+
+## Типовые проблемы
+
+### `No module named 'gigaam'`
+
+В **Python executable** указан другой Python либо editable checkout был удалён. Выполните проверку тем же путём, который настроен в приложении:
+
+```bash
+"$HOME/.local/share/cheating-daddy/gigaam-venv/bin/python" -c "import gigaam; print(gigaam.__file__)"
+```
+
+Если импорт не работает, повторно установите GigaAM из постоянной папки:
+
+```bash
+"$HOME/.local/share/cheating-daddy/gigaam-venv/bin/pip" install -e "$HOME/.local/share/cheating-daddy/GigaAM[torch]"
+```
+
+### `No lab.md found`
+
+Проверьте:
+
+- имя файла — именно `lab.md`, с учётом регистра;
+- **Working directory** указывает на папку, а не на сам файл;
+- файл лежит непосредственно в этой папке;
+- после замены файла сессия была перезапущена.
+
+Сессия может работать и без `lab.md`, но провайдер будет отвечать без материалов лабораторной.
+
+### Собеседника слышно в Brave, но транскрипции нет
+
+1. Оставьте режим `Speaker Only (Interviewer)`.
+2. Выполните `pactl list short sources`.
+3. Выберите monitor того sink, через который реально играет Brave.
+4. Проверьте наличие `parec` командой `parec --version`.
+5. Увеличьте громкость воспроизведения: слишком тихий сигнал может не пройти VAD.
+6. Перезапустите сессию после изменения аудионастроек.
+
+### GigaAM работает на CPU вместо GPU
+
+Проверьте CUDA из виртуального окружения:
+
+```bash
+"$HOME/.local/share/cheating-daddy/gigaam-venv/bin/python" -c "import torch; print(torch.__version__, torch.version.cuda, torch.cuda.is_available())"
+```
+
+Если последнее значение `False`, проблема находится в сборке PyTorch, драйвере или совместимости CUDA. Если при загрузке модели возникает CUDA/OOM-ошибка, worker автоматически повторяет запуск на CPU.
+
+### Codex CLI завершился с `code null`
+
+Если это произошло сразу после ручного выхода назад или завершения сессии, дочерний процесс был остановлен намеренно. Если ошибка возникает во время активной сессии, проверьте `codex --version`, повторите `codex login` и убедитесь, что путь **Codex executable** корректен.
+
+### DeepSeek не отвечает
+
+Проверьте API-ключ, доступный баланс, интернет-соединение и доступ к `api.deepseek.com`. Для отправки снимков выберите `deepseek-flash`: `deepseek-v4-pro` в приложении работает только с текстом.
+
+### Сообщения `GetVSyncParametersIfAvailable() failed`
+
+Это сообщения графического слоя Chromium. Если окно отображается и приложение продолжает работать, они обычно не связаны с GigaAM, аудиозахватом или AI-провайдером.
+
+### Ответ начинается не сразу
+
+Полный путь включает ожидание окончания реплики, распознавание GigaAM, поиск в `lab.md` и первый токен провайдера. Для минимальной задержки используйте GPU для GigaAM, `deepseek-flash`, короткие хорошо разделённые разделы в `lab.md` и стабильное подключение к API.
+
+## Разработка и проверка
+
+```bash
+npm start
+npm test
+npm run package
+```
+
+Перед коммитом отформатируйте проект:
+
+```bash
+npx prettier --write .
+```
+
+Основная реализация GigaAM, VAD, поиска по `lab.md`, DeepSeek и Codex находится в `src/utils/gigaam-codex.js`; Python worker — в `src/utils/gigaam_worker.py`.
+
+## Другие режимы
+
+В форке сохранены экспериментальные режимы с собственными API-ключами и локальными моделями. Эта инструкция описывает основной и наиболее проверенный путь **GigaAM + AI provider**. Для него Gemini API key не нужен.
+
+## Происхождение проекта
+
+Это форк проекта [`sohzm/cheating-daddy`](https://github.com/sohzm/cheating-daddy), распространяемого по лицензии GPL-3.0.
+
+Upstream-проект спонсируется [Recall.ai](https://www.recall.ai/product/desktop-recording-sdk/?utm_source=github&utm_medium=sponsorship&utm_campaign=sohzm-cheating-daddy).
