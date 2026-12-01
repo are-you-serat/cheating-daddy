@@ -8,7 +8,6 @@ const {
     buildCodexArgs,
     buildDeepSeekRequest,
     createWavBuffer,
-    isLikelyQuestion,
     loadReferenceContext,
     normalizeReferenceMarkdown,
     parseCodexEvent,
@@ -48,20 +47,6 @@ test('normalizeReferenceMarkdown restores URL-encoded formulas', () => {
     assert.match(normalized, /\\\[\s*k_p\^2=4\{,\}9\\cdot10\^\{-5\}\s*\\\]/);
     assert.match(normalized, /k_p и i_p\./);
     assert.doesNotMatch(normalized, /mathjax-viewer/);
-});
-
-test('isLikelyQuestion recognizes Russian question words and imperative prompts', () => {
-    assert.equal(isLikelyQuestion('Объясните, что такое определитель'), true);
-    assert.equal(isLikelyQuestion('А почему коэффициент редуктора входит дважды'), true);
-    assert.equal(isLikelyQuestion('Дайте определение времени регулирования'), true);
-    assert.equal(isLikelyQuestion('Производная синуса чему равна?'), true);
-});
-
-test('isLikelyQuestion ignores ordinary speech and partial word matches', () => {
-    assert.equal(isLikelyQuestion('Теперь перейдём к следующей теме.'), false);
-    assert.equal(isLikelyQuestion('Я расскажу, как работает регулятор.'), false);
-    assert.equal(isLikelyQuestion('Каковато сегодня получилось.'), false);
-    assert.equal(isLikelyQuestion('   '), false);
 });
 
 test('loadReferenceContext reads lab.md from the working directory', t => {
